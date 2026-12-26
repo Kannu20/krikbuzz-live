@@ -10,3 +10,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - name: Exercise the built service with 50 live clients
+        run: |
+          npm start > "$RUNNER_TEMP/krikbuzz.log" 2>&1 &
+          trap 'kill $! 2>/dev/null || true' EXIT
+          curl --fail --retry 20 --retry-delay 1 --retry-connrefused http://localhost:3000/api/health
+          npm run loadtest -- http://localhost:3000 50 30

@@ -92,30 +92,40 @@ export function createHub(server: Server, matches: Matches, bus: Bus) {
   bus.subscribe((msg) => {
     if (msg.type === 'ball') return onBall(msg as unknown as Ball);
     if (msg.type === 'commentary') return onCommentary(msg);
-    if (msg.type === 'watching') return;
     const room = rooms.get(msg.matchId);
     if (room) void enqueue(room, () => broadcast(room, JSON.stringify(msg)));
   });
 
   async function join(ws: WebSocket, matchId: string, since: number | null) {
     const room = roomFor(matchId);
-    await enqueue(room, async () => {
-      if (ws.readyState !== WebSocket.OPEN) return;
-      const oldest = room.ring[0]?.seq ?? room.lastSeq + 1;
-      // since > lastSeq can only come from a different database (or a bug): treat it as a fresh start.
-      const from = since === null || since > room.lastSeq ? room.lastSeq : since;
-      const missed = from + 1 >= oldest ? room.ring.filter((r) => r.seq > from).map((r) => r.text)
-        : (await matches.ballsSince(matchId, from)).filter((b) => b.seq <= room.lastSeq).map((b) => JSON.stringify(b));
-      const firstSeq = missed[0] ? (JSON.parse(missed[0]) as Ball).seq : from + 1;
-      send(ws, JSON.stringify({
-        type: 'hello', matchId, lastSeq: room.lastSeq, replaying: missed.length,
-        // True if the fan was away so long that some balls have been pruned: reload the snapshot.
-        gap: (since !== null && since > room.lastSeq) || firstSeq > from + 1,
-      }));
-      for (const text of missed) send(ws, text);
-      room.clients.add(ws);
-      announceWatching(matchId);
-    });
+    await room.queue;
+    const head = room.lastSeq;
+    let cursor = since === null || since > head ? head : since;
+    const oldest = room.ring[0]?.seq ?? head + 1;
+    const gap = (since !== null && since > head) ||
+      (cursor + 1 < oldest && cursor + 1 < await matches.oldestSeq(matchId));
+    send(ws, JSON.stringify({ type: 'hello', matchId, lastSeq: head, replaying: head - cursor, gap }));
+    // Replay outside the room queue. Only the final handoff must be atomic.
+    while (ws.readyState === WebSocket.OPEN) {
+      let joined = false;
+      await enqueue(room, () => {
+        if (cursor >= room.lastSeq) {
+          if (ws.readyState === WebSocket.OPEN) room.clients.add(ws);
+          joined = true;
+        }
+      });
+      if (joined) return;
+      const through = room.lastSeq;
+      const page = cursor + 1 >= (room.ring[0]?.seq ?? Infinity)
+        ? room.ring.filter(r => r.seq > cursor).slice(0, 128)
+        : (await matches.ballsSince(matchId, cursor, 128)).filter(b => b.seq <= through).map(b => ({ seq: b.seq, text: JSON.stringify(b) }));
+      if (!page.length) { ws.close(1011, 'replay unavailable'); return; }
+      for (const entry of page) {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        await new Promise<void>((resolve, reject) => ws.send(entry.text, err => err ? reject(err) : resolve()));
+        cursor = entry.seq;
+      }
+    }
   }
 
   server.on('upgrade', (req, socket, head) => {
@@ -140,16 +150,12 @@ export function createHub(server: Server, matches: Matches, bus: Bus) {
     });
   });
 
-  /** Tells whichever instance writes AI commentary that somebody is actually looking. */
-  const announceWatching = (matchId: string) => bus.publish({ type: 'watching', matchId });
-
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
       if (!alive.has(ws)) { ws.terminate(); continue; }
       alive.delete(ws);
       ws.ping();
     }
-    for (const [id, room] of rooms) if (room.clients.size) announceWatching(id);
   }, 25_000);
 
   /**

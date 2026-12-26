@@ -40,13 +40,8 @@ export async function createApp({ db, llm = createLlm(), rng, redisUrl = '', sim
   // Side effects of a ball. None is awaited by the feed, so none can delay a score.
   matches.onBall((ball, state, match) => {
     const quietly = (what: string, job: Promise<unknown>) => void job.catch((e) => console.error(`[${what}]`, e.message));
-    commentator.add(ball, match.teams.flatMap((t) => t.players));
     if (ball.wicket) quietly('push', push.wicket(ball));
     if (ball.inningsComplete) quietly('summary', summarise(ball, match));
-    if (ball.seq > 1 && ball.innings === 1 && state.innings[0]!.overs.length === 1 && state.innings[0]!.overs[0]!.balls.length === 1) {
-      quietly('prune', matches.prune(ball.matchId, ball.game));
-    }
-
     async function summarise(b: Ball, m: Match) {
       const summary = await writeSummary(state.innings[b.innings - 1]!, m.teams, llm);
       await db.query('INSERT INTO summaries (match_id, game, innings, payload) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [b.matchId, b.game, b.innings, JSON.stringify(summary)]);
@@ -66,7 +61,7 @@ export async function createApp({ db, llm = createLlm(), rng, redisUrl = '', sim
     if (wait > 0) throw new HttpError(429, 'rate_limited', 'Too many requests. Wait a moment and try again.', { retryAfter: Math.ceil(wait / 1000) });
   };
 
-  api.get('/health', (_req, res) => { res.json({ status: 'ok' }); });
+  api.get('/health', (_req, res) => { res.set('X-Server-Time-Ms', String(Date.now())).set('Cache-Control', 'no-store').json({ status: 'ok' }); });
 
   // ---- auth ----
   api.post('/auth/signup', async (req, res) => {
@@ -99,7 +94,6 @@ export async function createApp({ db, llm = createLlm(), rng, redisUrl = '', sim
       chat.recent(m.id),
       db.query('SELECT payload FROM summaries WHERE match_id = $1 AND game = $2 ORDER BY innings', [m.id, m.state.game]),
     ]);
-    commentator.touch(m.id);
     // The feed may have moved on while we were reading, so trim to the state we are sending.
     res.json({ match: view(m), balls: balls.filter((b) => b.seq <= m.state.seq), chat: messages, summaries: summaries.map((s) => s.payload) });
   });
@@ -183,7 +177,7 @@ export async function createApp({ db, llm = createLlm(), rng, redisUrl = '', sim
     server, matches, commentator, hub,
     async close() {
       await runner?.stop();
-      commentator.stop();
+      await commentator.stop();
       hub.close();
       await new Promise((r) => { server.close(r); server.closeAllConnections(); });
       await bus.close();

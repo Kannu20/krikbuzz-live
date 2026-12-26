@@ -1,10 +1,28 @@
 // Keeps the app itself available offline. The last scorecard is saved by the page (see useMatch.ts).
-const CACHE = 'krikbuzz-v1';
+const CACHE = 'krikbuzz-v2';
 
-self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', '/icon.svg', '/manifest.webmanifest'])).then(() => self.skipWaiting()));
+self.addEventListener('install', (event) => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    const shell = await fetch('/', { cache: 'reload' });
+    if (!shell.ok) throw new Error('Could not cache the match centre');
+    const html = await shell.clone().text();
+    // First navigation can finish before this worker takes control. Cache the
+    // built entry points now so the very next visit can already be offline.
+    const assets = Array.from(html.matchAll(/(?:src|href)=["'](\/assets\/[^"']+)["']/g), m => m[1]);
+    await cache.addAll([...new Set([...assets, '/icon.svg', '/manifest.webmanifest'])]);
+    await cache.put('/', shell);
+    await self.skipWaiting();
+  })());
 });
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    for (const key of await caches.keys()) {
+      if (key.startsWith('krikbuzz-') && key !== CACHE) await caches.delete(key);
+    }
+    await self.clients.claim();
+  })());
+});
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);

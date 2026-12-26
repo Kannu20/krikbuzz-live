@@ -37,7 +37,7 @@ flowchart LR
 | `matches` | `id` | `state` is the current scorecard as JSON |
 | `balls` | (`match_id`, `seq`) | The source of truth. `payload` is the exact message fans receive |
 | `predictions` | unique (`match_id`, `game`, `innings`, `over`, `user_id`) | `open`, then `scored` or `void` |
-| `chat_messages` | `id` | `hidden` when moderation takes one down late |
+| `chat_messages` | `id` | `hidden` retained for historical rows |
 | `summaries`, `push_subscriptions`, `leases`, `settings` | | Innings summaries, push, simulator lease, push keys |
 
 `matches.state` is a cached result: replaying `balls` gives the same answer, and a test proves it. The demo loops forever, so `game` counts the loops while `seq` never resets.
@@ -46,7 +46,7 @@ flowchart LR
 
 **One ball.** `bowl()` locks the match row, decides the delivery, then writes the ball, the new score and any prediction points in one transaction. It publishes only after the commit, so fans never see a ball that was rolled back.
 
-**Reconnect.** The client remembers the last `seq` it applied and reconnects with `since=<seq>`. In the hub, joins and new balls for a match pass through one queue. A join sends everything after `since` up to the room's latest ball, and only then becomes a live client, so its next ball is exactly the next `seq`. Replays come from memory (the last 1,000 balls), so a crowd reconnecting together does not hit the database. If a fan was away so long that balls were pruned, `hello.gap` tells the client to load a fresh snapshot.
+**Reconnect.** The client remembers the last `seq` it applied and reconnects with `since=<seq>`. In the hub, joins and new balls for a match pass through one queue. A join sends everything after `since` up to the room's latest ball, and only then becomes a live client, so its next ball is exactly the next `seq`. Replays come from memory (the last 1,000 balls), so a crowd reconnecting together does not hit the database. Older deliveries are read from Postgres in pages outside the room queue. The join checks the live sequence again before attaching the socket. A pre-upgrade database with missing history signals a gap.
 
 **Lost messages.** Redis pub/sub does not guarantee delivery. The hub notices a jump in `seq` and reads the missing balls from Postgres. If Redis is down altogether, each hub checks Postgres whenever a watched match goes quiet.
 
@@ -68,9 +68,9 @@ flowchart LR
 | Ask uses fixed tools, not SQL written by a model | Wrong numbers are impossible, not just unlikely | Questions outside the 18 tools are refused |
 | Commentary is batched every 12 s | Fits real quotas | The AI line appears a few seconds after the ball |
 | Template line first | Fans never see an empty ball, even if the AI is down | The text changes once |
-| Moderation waits 1.5 s, then lets the message through | A slow model must not freeze chat | A bad message can show briefly; a late verdict removes it for everyone |
-| Old demo games are pruned (current and 2 before are kept) | 34,000 balls a day would fill a free database | No history beyond that; predictions and points are kept |
-| Predictions open up to 2 overs ahead | An over can end while the request is travelling | Slightly looser than "next over only"; the app offers only the next one. Set `PREDICTION_LOOKAHEAD=1` to tighten |
+| Moderate before publishing | Abuse gets HTTP 422 before any broadcast | A configured provider timeout returns 503 and the fan can retry |
+| Retain every delivery | A fan can replay across game loops | Monitor database growth, especially on a small plan |
+| Predictions open for the next over only | A shared row lock checks the same state as the simulator | A fan submitting after the first delivery must choose the following over |
 | Token in `localStorage` | Simple Bearer auth, as the contract asks | Script injection could read it, so the CSP allows only our own scripts |
 | Ask works without logging in | Lower barrier for fans | Limited to 20 a minute per user or address |
 

@@ -36,6 +36,10 @@ CREATE TABLE IF NOT EXISTS balls (
   PRIMARY KEY (match_id, seq)         -- also makes replay ("seq > ?") an index range scan
 );
 
+ALTER TABLE balls ADD COLUMN IF NOT EXISTS commentary_retry_at TIMESTAMPTZ NOT NULL DEFAULT now();
+CREATE INDEX IF NOT EXISTS balls_pending_commentary ON balls (match_id, commentary_retry_at, seq)
+  WHERE payload->>'commentarySource' = 'template';
+
 CREATE TABLE IF NOT EXISTS predictions (
   id         BIGSERIAL PRIMARY KEY,
   match_id   TEXT NOT NULL REFERENCES matches(id),

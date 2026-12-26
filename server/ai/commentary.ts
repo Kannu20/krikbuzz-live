@@ -1,4 +1,4 @@
-import type { Ball } from '../../shared/cricket.ts';
+import type { Ball, Team } from '../../shared/cricket.ts';
 import type { Bus } from '../bus.ts';
 import { config } from '../config.ts';
 import type { Db } from '../db.ts';
@@ -80,30 +80,26 @@ Reply with JSON only: {"lines":[{"seq":<seq>,"text":"<line>"}]}`;
  * as a separate message. If the model is slow, down or out of quota, fans keep the template line.
  */
 export function createCommentator(db: Db, bus: Bus, llm: Llm) {
-  const pending = new Map<string, { ball: Ball; players: string[] }[]>();
-  const watchedAt = new Map<string, number>();
-  let day = '';
-  let callsToday = 0;
-  bus.subscribe((m) => { if (m.type === 'watching') watchedAt.set(m.matchId, Date.now()); });
-
-  function withinBudget() {
-    const today = new Date().toISOString().slice(0, 10);
-    if (today !== day) { day = today; callsToday = 0; }
-    return callsToday < config.commentaryDailyCalls;
-  }
-
   async function flush(matchId: string) {
-    const batch = pending.get(matchId) ?? [];
-    // Nobody watching: keep the newest few so the first visitor gets AI lines, and spend nothing.
-    if (Date.now() - (watchedAt.get(matchId) ?? 0) > 60_000) return void pending.set(matchId, batch.slice(-12));
-    if (!batch.length || !withinBudget()) return void pending.set(matchId, []);
-    pending.set(matchId, []);
-    callsToday += 1;
+    // Lease a small batch before contacting the provider. A restart, timeout or
+    // rejected line leaves the template eligible for a later attempt.
+    const rows = await db.query(
+      `WITH due AS (
+         SELECT seq FROM balls WHERE match_id = $1 AND payload->>'commentarySource' = 'template'
+           AND commentary_retry_at <= now()
+         ORDER BY commentary_retry_at, seq LIMIT 12 FOR UPDATE SKIP LOCKED
+       )
+       UPDATE balls b SET commentary_retry_at = now() + interval '1 minute'
+       FROM due WHERE b.match_id = $1 AND b.seq = due.seq RETURNING b.payload`, [matchId]);
+    if (!rows.length) return;
+    const batch = rows.map(r => r.payload as Ball).sort((a, b) => a.seq - b.seq);
+    const [match] = await db.query('SELECT teams FROM matches WHERE id = $1', [matchId]);
+    const players = (match!.teams as Team[]).flatMap(team => team.players);
     const reply = await llm.json({
-      system: SYSTEM, user: JSON.stringify(batch.map((x) => factsFor(x.ball))), maxTokens: 1500, timeoutMs: 15_000,
+      system: SYSTEM, user: JSON.stringify(batch.map(factsFor)), maxTokens: 1500, timeoutMs: 15_000,
     });
     const lines: { ballSeq: number; text: string }[] = [];
-    for (const { ball, players } of batch) {
+    for (const ball of batch) {
       const text = Array.isArray(reply?.lines) ? reply.lines.find((l: any) => Number(l?.seq) === ball.seq)?.text : undefined;
       if (lineIsGrounded(text, ball, players)) lines.push({ ballSeq: ball.seq, text: text.trim() });
     }
@@ -115,24 +111,12 @@ export function createCommentator(db: Db, bus: Bus, llm: Llm) {
     bus.publish({ type: 'commentary', matchId, lines });
   }
 
-  let busy = false;
-  const timer = llm.enabled ? setInterval(async () => {
-    if (busy) return;
-    busy = true;
-    try { for (const id of pending.keys()) await flush(id); }
-    catch (e) { console.error('[commentary]', (e as Error).message); }
-    finally { busy = false; }
+  let running: Promise<void> | undefined;
+  async function drain() {
+    for (const match of await db.query('SELECT id FROM matches')) await flush(match.id);
+  }
+  const timer = llm.enabled ? setInterval(() => {
+    running ??= drain().catch(e => console.error('[commentary]', e.message)).finally(() => { running = undefined; });
   }, config.commentaryBatchMs) : undefined;
-
-  return {
-    add(ball: Ball, players: string[]) {
-      if (!llm.enabled) return;
-      const list = pending.get(ball.matchId) ?? [];
-      list.push({ ball, players });
-      pending.set(ball.matchId, list.slice(-12)); // if the model falls behind, drop the oldest
-    },
-    touch: (matchId: string) => bus.publish({ type: 'watching', matchId }),
-    flush,
-    stop: () => clearInterval(timer),
-  };
+  return { flush, async stop() { clearInterval(timer); await running; } };
 }

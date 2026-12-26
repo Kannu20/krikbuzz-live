@@ -9,6 +9,7 @@ export function Predict({ match, user, onNeedLogin, scoredOvers }: Props) {
   const [mine, setMine] = useState<Prediction[]>([]);
   const [leaders, setLeaders] = useState<Leader[] | null>(null);
   const [error, setError] = useState('');
+  const [boardError, setBoardError] = useState('');
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -17,9 +18,10 @@ export function Predict({ match, user, onNeedLogin, scoredOvers }: Props) {
         api<{ leaderboard: Leader[] }>(`/matches/${match.id}/leaderboard`),
         user ? api<{ predictions: Prediction[] }>(`/matches/${match.id}/predictions/me`) : { predictions: [] },
       ]);
+      setBoardError('');
       setLeaders(board.leaderboard);
       setMine(own.predictions);
-    } catch { /* keep showing the last leaderboard; the banner already says we are offline */ }
+    } catch (e) { setBoardError(errorText(e)); }
   }, [match.id, user]);
   useEffect(() => { void refresh(); }, [refresh, scoredOvers]);
 
@@ -64,6 +66,7 @@ export function Predict({ match, user, onNeedLogin, scoredOvers }: Props) {
       )}
 
       <h3>Leaderboard</h3>
+      {boardError && <p role="alert">{boardError} <button onClick={() => void refresh()}>Retry leaderboard</button></p>}
       {!leaders ? <div className="skeleton row-size" />
         : !leaders.length ? <p className="empty">Nobody has points yet. Predict the next over and take the lead.</p>
         : (

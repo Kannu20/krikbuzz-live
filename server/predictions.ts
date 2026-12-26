@@ -1,6 +1,5 @@
 import { type Bucket, type MatchState, BUCKETS, MAX_OVERS, currentInnings, nextOver } from '../shared/cricket.ts';
 import type { User } from './auth.ts';
-import { config } from './config.ts';
 import type { Db } from './db.ts';
 import { HttpError } from './http.ts';
 import type { Matches } from './matches.ts';
@@ -9,20 +8,13 @@ const locked = () => new HttpError(409, 'over_locked', 'That over has already st
 const early = () => new HttpError(400, 'too_early', 'That over is too far ahead. Predict the next one.');
 
 /** Which game an (innings, over) belongs to, or an error if it is not open. Pure, so easy to test. */
-export function resolveOver(s: MatchState, innings: number, over: number, lookahead: number): number {
+export function resolveOver(s: MatchState, innings: number, over: number): number {
   const next = nextOver(s);
   if (next.innings === innings && next.over === over) return next.game;
   if (s.complete) throw innings === 1 && over > 1 ? early() : locked();
   const inn = currentInnings(s);
   if (innings < inn.number) throw locked();
-  if (innings === inn.number) {
-    const started = inn.overs.length; // overs with at least one delivery
-    if (over <= started) throw locked();
-    if (over > started + lookahead) throw early();
-    return s.game;
-  }
-  // First over of the chase, while the first innings is on its last overs.
-  if (over === 1 && inn.overs.length + lookahead > MAX_OVERS) return s.game;
+  if (innings === inn.number && over <= inn.overs.length) throw locked();
   throw early();
 }
 
@@ -37,7 +29,7 @@ export function createPredictions(db: Db, matches: Matches) {
         // FOR SHARE waits for any ball being bowled, and holds the next one until we commit.
         // So an over cannot start between "is it open?" and the INSERT.
         const match = await matches.get(matchId, q, 'FOR SHARE');
-        const game = resolveOver(match.state, innings, over, config.predictionLookahead);
+        const game = resolveOver(match.state, innings, over);
         const [row] = await q(
           `INSERT INTO predictions (match_id, game, innings, over, user_id, bucket) VALUES ($1,$2,$3,$4,$5,$6)
            ON CONFLICT DO NOTHING RETURNING id, game, innings, over, bucket, status, points, runs`,

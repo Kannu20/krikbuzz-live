@@ -1,15 +1,15 @@
 # Krikbuzz Live
 
-A live cricket match centre: every ball reaches every fan in under a second, a fan who drops off gets each missed ball back in order, and the AI is built so it cannot invent a statistic.
+A live cricket match centre: fans subscribe to deliveries over WebSockets, a fan who drops off gets each missed ball back in order, and the AI is built so it cannot invent a statistic.
 
 **Live link:** _add after deploying_
 
-**Test logins** (public on purpose; the admin can only bowl extra balls)
+**Local test logins** after copying .env.example. Set separate hosted credentials and share the hosted admin login privately with the evaluator.
 
 | Role | Email | Password |
 | --- | --- | --- |
-| Fan | fan@krikbuzz.test | _the FAN_PASSWORD you set_ |
-| Admin | admin@krikbuzz.test | _the ADMIN_PASSWORD you set_ |
+| Fan | fan@krikbuzz.test | `fan12345` |
+| Admin | admin@krikbuzz.test | `admin12345` |
 
 How it works and why: [ARCHITECTURE.md](ARCHITECTURE.md)
 
@@ -37,9 +37,9 @@ npm run dev          # http://localhost:5173
 2. Fill in `ADMIN_PASSWORD`, `FAN_PASSWORD` and at least one AI key when asked.
 3. Run `npm run loadtest -- https://<your-app>.onrender.com 50 30`. Every line should say PASS.
 
-**Keep it awake.** A free Render service sleeps after 15 minutes without traffic, which also stops the demo match. Point an uptime monitor at `/api/health` every 5 minutes, or use a paid instance. Free Render databases expire after 30 days.
+**Submission hosting.** The example Blueprint selects free resources. For the January 31 evaluation, choose an always-on service and a persistent database that stays active through the deadline. Free Render services sleep and free Render databases expire after 30 days. Budget for retained ball history and model usage. Verify the public URL in an incognito window and replace the live-link placeholder above.
 
-**AI quota.** The demo bowls about 34,000 balls a day, more than any free tier allows as one call each. Commentary is therefore batched, paused when nobody is watching, and capped by `COMMENTARY_DAILY_CALLS`. Past the cap, balls keep a line written from the ball data and are not marked "AI".
+**AI quota.** At 2.5 seconds per delivery the demo creates about 34,560 deliveries per day. A background worker batches up to 12 pending deliveries. Each delivery keeps its template until the provider returns a line that passes validation. The backlog survives restarts. Confirm provider throughput with a real key.
 
 ## Feature status
 
@@ -47,12 +47,12 @@ npm run dev          # http://localhost:5173
 | --- | --- | --- |
 | M1 | Auth and roles | Done. scrypt hashes, JWT, role read from the database on every request |
 | M2 | Live feed and scorecard | Done. Gapless `seq`; scorecard proven equal to a replay of the balls |
-| M3 | Realtime and replay | Done. Load test: 50 clients on each of 2 instances, nothing missed (local) |
+| M3 | Realtime and replay | 50-client fan-out and long replay covered by contract tests. Measure the deployed URL separately. |
 | M4 | Predictions | Done. Locked by a row lock, one per over by a unique constraint |
 | M5 | Fan chat | Done. 5 per 10 s, word list plus AI moderation, 422 on abuse |
-| M6 | AI commentary and Ask | Done. Needs an AI key; without one it uses templates and keyword routing |
+| M6 | AI commentary and Ask | Provider integration implemented. Hosted AI needs a working key and adequate quota. Without a key the app uses templates and keyword routing |
 | M7 | Product quality | Done. Mobile first; loading, empty, error and offline states; keyboard tabs; live regions |
-| G1 | Two instances with Redis | Done. Tested locally as two processes sharing Postgres and Redis; the live link runs one instance |
+| G1 | Two instances with Redis | Two-instance configuration provided in Compose. Hosted topology requires deployment verification |
 | G2 | Innings summary | Done. Three highlights, every number checked |
 | Bonus | Wicket push, offline PWA, voice Ask | Done. Voice needs a browser with speech recognition, such as Chrome |
 
@@ -81,4 +81,4 @@ AI tools are allowed in this round. This is what was used, and for what.
 | --- | --- | --- | --- |
 | 22 Dec 2026 | Claude (Opus 5.6) | Wrote the first complete version: server, web app, tests and docs, from the problem statement | Automated tests, local load test, browser check |
 
-_Add a row for each later session, including what you changed by hand._
+| 26 Dec 2026 | OpenAI Codex | Reviewed the contract, corrected replay, commentary retries and moderation, extended contract and latency checks | See CI for the reviewed revision. Public-host and provider checks require a deployment. |

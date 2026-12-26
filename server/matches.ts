@@ -4,7 +4,6 @@ import {
 import { SEED_MATCHES } from '../shared/teams.ts';
 import { templateLine } from './ai/commentary.ts';
 import type { Bus } from './bus.ts';
-import { config } from './config.ts';
 import type { Db, Query } from './db.ts';
 import { HttpError } from './http.ts';
 import { type Outcome, type Rng, nextDelivery, readyState } from './simulator.ts';
@@ -92,7 +91,7 @@ export function createMatches(db: Db, bus: Bus, rng: Rng = Math.random) {
     list: async (): Promise<Match[]> => (await db.query('SELECT * FROM matches ORDER BY mode, id')) as Match[],
 
     /** Every stored ball after `since`, in order. */
-    async ballsSince(matchId: string, since: number, limit = 5000): Promise<Ball[]> {
+    async ballsSince(matchId: string, since: number, limit: number | null = null): Promise<Ball[]> {
       const rows = await db.query('SELECT payload FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq LIMIT $3', [matchId, since, limit]);
       return rows.map((r) => r.payload as Ball);
     },
@@ -100,13 +99,6 @@ export function createMatches(db: Db, bus: Bus, rng: Rng = Math.random) {
     async oldestSeq(matchId: string): Promise<number> {
       const [r] = await db.query('SELECT min(seq) AS seq FROM balls WHERE match_id = $1', [matchId]);
       return Number(r?.seq ?? 0);
-    },
-
-    /** Drop demo games nobody can still be catching up on. Predictions and points are kept. */
-    async prune(matchId: string, currentGame: number) {
-      const cutoff = currentGame - config.keepGames;
-      await db.query('DELETE FROM balls WHERE match_id = $1 AND game < $2', [matchId, cutoff]);
-      await db.query('DELETE FROM summaries WHERE match_id = $1 AND game < $2', [matchId, cutoff]);
     },
 
     async seed() {
