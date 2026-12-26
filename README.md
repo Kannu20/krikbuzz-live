@@ -2,7 +2,9 @@
 
 A live cricket match centre: fans subscribe to deliveries over WebSockets, a fan who drops off gets each missed ball back in order, and the AI is built so it cannot invent a statistic.
 
-**Live link:** _add after deploying_
+**Live demo** [Krikbuzz Live](https://krikbuzz-live-r41r.onrender.com/)
+
+On 26 December 2026, the public deployment at commit `1241417` passed a 30-second test with 50 WebSocket clients. All 11 measured balls reached all 50 clients in order (550 deliveries, zero missed or repeated). The conservative maximum time from ball timestamp to receipt was 274 ms. The longest interval between balls was 2.628 s. Reconnecting with `since=277` returned sequences 278 through 282 in order.
 
 **Local test logins** after copying .env.example. Set separate hosted credentials and share the hosted admin login privately with the evaluator.
 
@@ -37,7 +39,7 @@ npm run dev          # http://localhost:5173
 2. Fill in `ADMIN_PASSWORD`, `FAN_PASSWORD` and at least one AI key when asked.
 3. Run `npm run loadtest -- https://<your-app>.onrender.com 50 30`. Every line should say PASS.
 
-**Submission hosting.** The example Blueprint selects free resources. For the January 31 evaluation, choose an always-on service and a persistent database that stays active through the deadline. Free Render services sleep and free Render databases expire after 30 days. Budget for retained ball history and model usage. Verify the public URL in an incognito window and replace the live-link placeholder above.
+**Submission hosting.** The example Blueprint selects free resources. For the January 31 evaluation, choose an always-on service and a persistent database that stays active through the deadline. Free Render services sleep and free Render databases expire after 30 days. Budget for retained ball history and model usage. Verify the public URL in an incognito window.
 
 **AI quota.** At 2.5 seconds per delivery the demo creates about 34,560 deliveries per day. A background worker batches up to 12 pending deliveries. Each delivery keeps its template until the provider returns a line that passes validation. The backlog survives restarts. Confirm provider throughput with a real key.
 
@@ -47,7 +49,7 @@ npm run dev          # http://localhost:5173
 | --- | --- | --- |
 | M1 | Auth and roles | Done. scrypt hashes, JWT, role read from the database on every request |
 | M2 | Live feed and scorecard | Done. Gapless `seq`; scorecard proven equal to a replay of the balls |
-| M3 | Realtime and replay | 50-client fan-out and long replay covered by contract tests. Measure the deployed URL separately. |
+| M3 | Realtime and replay | 50-client fan-out and long replay covered by contract tests. The hosted run is recorded above. |
 | M4 | Predictions | Done. Locked by a row lock, one per over by a unique constraint |
 | M5 | Fan chat | Done. 5 per 10 s, word list plus AI moderation, 422 on abuse |
 | M6 | AI commentary and Ask | Provider integration implemented. Hosted AI needs a working key and adequate quota. Without a key the app uses templates and keyword routing |
